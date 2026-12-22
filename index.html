@@ -479,6 +479,31 @@ table.reps tr:last-child td { border-bottom: 0; }
 <div id="toast" class="toast" role="status"></div>
 
 <script>
+// 앱이 시작하다 멈추면 이유를 화면에 띄운다. 오래된 브라우저에서도 돌도록 옛 문법만 쓴다.
+(function () {
+  var shown = false;
+  function show(msg) {
+    if (shown) return;
+    shown = true;
+    var d = document.createElement('div');
+    d.id = 'bootErr';
+    d.setAttribute('style', 'position:fixed;left:12px;right:12px;top:12px;z-index:99;background:#b3261e;color:#fff;padding:14px;border-radius:12px;font:14px/1.45 -apple-system,system-ui,sans-serif;white-space:pre-wrap;word-break:break-word;max-height:80vh;overflow:auto');
+    d.textContent = '앱이 시작되지 않았어요. 이 화면을 캡처해서 알려 주세요.\n\n' + msg + '\n\n' + navigator.userAgent;
+    (document.body || document.documentElement).appendChild(d);
+  }
+  window.__ggBootError = show;
+  window.addEventListener('error', function (e) {
+    if (window.__ggReady) return;
+    show((e.message || '알 수 없는 오류') + (e.lineno ? ' (줄 ' + e.lineno + ':' + e.colno + ')' : ''));
+  });
+  window.addEventListener('load', function () {
+    setTimeout(function () { if (!window.__ggReady) show('오류 없이 멈췄어요'); }, 2000);
+  });
+})();
+</script>
+<script>
+// 앱의 모든 이름을 이 함수 안에 가둔다. 브라우저가 끼워 넣는 스크립트(Bluefy 등)와 이름이 겹쳐도 멈추지 않게.
+(() => {
 'use strict';
 
 // ===== 기본 =====
@@ -1694,10 +1719,23 @@ function frame() {
   requestAnimationFrame(frame);
 }
 
-bindUI();
-refreshUI();
-showTab('live');
+// 점검(tools/app_test.py)과 문제 찾기용 손잡이
+window.gg = {
+  get settings() { return settings; }, get sessions() { return sessions; },
+  live, dev, runner, rec, CF_CFG, refreshUI, analyze, parsePacket, batteryPct, buildPhases, zoneFor, BleGauge,
+};
+
+// 한 단계가 실패해도 나머지는 하고, 실패한 이유는 화면에 띄운다
+let bootOk = true;
+for (const [name, step] of [['bindUI', bindUI], ['refreshUI', refreshUI], ['showTab', () => showTab('live')]]) {
+  try { step(); } catch (e) {
+    bootOk = false;
+    if (window.__ggBootError) window.__ggBootError(`${name}: ${e && e.name}: ${e && e.message}\n${(e && e.stack) || ''}`);
+  }
+}
 requestAnimationFrame(frame);
+window.__ggReady = bootOk;
+})();
 </script>
 </body>
 </html>
