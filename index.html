@@ -125,6 +125,7 @@ body.locked { overflow: hidden; }
 .btn.danger { color: var(--warn); }
 .btn.wide { width: 100%; margin-top: 12px; }
 .btn.ghost { border-color: transparent; background: transparent; }
+.btn.help-link { margin-top: 4px; min-height: 40px; font-size: 14px; font-weight: 500; color: var(--text-2); }
 .btn:disabled { opacity: .4; }
 .btn.recording { background: var(--warn); border-color: var(--warn); color: #fff; }
 .hint { color: var(--text-2); font-size: 13px; margin: 4px 2px 0; }
@@ -288,6 +289,7 @@ table.reps tr:last-child td { border-bottom: 0; }
       <h3>기기를 연결해요</h3>
       <p class="muted" id="connectHint">기기를 켜고 아래 버튼을 눌러 목록에서 'Progressor'를 고르세요.</p>
       <button class="btn primary wide" id="connectBtn2" type="button">기기 연결</button>
+      <button class="btn ghost wide help-link" id="connectHelpBtn" type="button">목록에 안 보이나요?</button>
     </div>
     <div class="card readout">
       <div class="big-num"><span id="liveVal">–</span><span class="unit" data-unit>kg</span></div>
@@ -692,12 +694,13 @@ class BleGauge {
     this.onValue = this.onValue.bind(this); this.onGone = this.onGone.bind(this);
   }
   get connected() { return !!(this.device && this.device.gatt && this.device.gatt.connected); }
-  async connect() {
+  async connect(all = false) {
+    const any = { acceptAllDevices: true, optionalServices: [UUID.svc] };
     let device;
     try {
-      device = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'Progressor' }, { services: [UUID.svc] }], optionalServices: [UUID.svc] });
+      device = await navigator.bluetooth.requestDevice(all ? any : { filters: [{ namePrefix: 'Progressor' }, { services: [UUID.svc] }], optionalServices: [UUID.svc] });
     } catch (e) {
-      if (e && e.name === 'TypeError') device = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [UUID.svc] });
+      if (!all && e && e.name === 'TypeError') device = await navigator.bluetooth.requestDevice(any);
       else throw e;
     }
     this.device = device;
@@ -822,22 +825,65 @@ const handlers = {
   },
 };
 
-async function connect() {
+const STUCK_MS = 5000; // 연결 중이 이만큼 이어지면 버튼으로 취소할 수 있게 한다
+let stuckTimer = null;
+const connectStuck = () => dev.state === 'connecting' && performance.now() - dev.since > STUCK_MS;
+
+async function connect(all = false) {
   sound.unlock();
   if (dev.state === 'connecting' || dev.state === 'reconnecting') return;
   if (gauge && gauge.connected) return;
   if (settings.demo) gauge = new SimGauge(handlers);
   else if (!navigator.bluetooth) { noBluetooth(); return; }
   else gauge = new BleGauge(handlers);
+  const g = gauge;
+  dev.since = performance.now();
   setState('connecting');
+  clearTimeout(stuckTimer);
+  stuckTimer = setTimeout(renderConnectCard, STUCK_MS + 100);
   try {
-    await gauge.connect();
+    await g.connect(all);
+    if (gauge !== g) { g.disconnect(); return; } // 기다리다 취소함
     await afterConnect();
   } catch (e) {
-    gauge = null; setState('idle');
-    if (e && e.name === 'NotFoundError') return; // 고르는 창을 닫음
-    toast('연결하지 못했어요' + (e && e.message ? ': ' + e.message : ''));
+    if (gauge !== g) return;
+    gauge = null; g.disconnect(); setState('idle'); // 연결된 뒤에 실패했으면 링크도 끊는다
+    // 사용자가 고르는 창을 닫은 경우(크롬: "User cancelled the requestDevice() chooser.")
+    if (e && e.name === 'NotFoundError' && /cancel/i.test(e.message || '')) { toast('연결을 취소했어요'); return; }
+    connectHelp(e);
   }
+}
+
+// 연결 중에서 멈췄을 때 누르면 그만두고 처음 상태로 돌아간다
+function cancelConnect() {
+  const g = gauge;
+  gauge = null;
+  if (g) g.disconnect();
+  setState('idle');
+  toast('연결을 그만뒀어요. 다시 눌러 주세요');
+}
+
+function onConnectPress() {
+  if (dev.state === 'idle') connect();
+  else if (connectStuck()) cancelConnect();
+}
+
+// 기기를 못 찾았거나 연결이 실패했을 때, 또는 "목록에 안 보이나요?"를 눌렀을 때
+function connectHelp(e) {
+  const err = e ? `${e.name || '오류'}${e.message ? ': ' + e.message : ''}` : '';
+  showModal({
+    body: `<p><b>${e ? '기기와 연결하지 못했어요' : "목록에 'Progressor'가 안 보이나요?"}</b></p>
+<ul>
+<li>기기 LED가 1.5초마다 한 번 짧게 깜빡여야 해요. 꺼져 있으면 잠든 거예요. 기기 버튼을 한 번 눌러 깨우세요.</li>
+<li>폰의 블루투스가 켜져 있어야 해요.</li>
+<li>아이폰 <b>설정 → Bluefy → Bluetooth</b>가 켜져 있어야 해요.</li>
+<li>Frez 같은 다른 앱이나 컴퓨터가 기기에 연결돼 있으면 목록에 안 나와요. 그 앱을 완전히 닫아 주세요.</li>
+</ul>
+<p class="muted">그래도 안 보이면 아래 버튼으로 주변 기기를 모두 띄워서 'Progressor'를 찾아보세요.</p>
+${err ? `<p class="muted" id="connErr"></p>` : ''}`,
+    ok: '모든 기기에서 찾기', cancel: '닫기',
+    onOpen: body => { const p = body.querySelector('#connErr'); if (p) p.textContent = '받은 오류: ' + err; },
+  }).then(ok => { if (ok) connect(true); });
 }
 
 async function afterConnect() {
@@ -1277,12 +1323,15 @@ function renderConnectCard() {
   card.hidden = dev.state === 'connected';
   const hasBt = !!navigator.bluetooth;
   const btn = $('#connectBtn2');
-  if (dev.state === 'connecting' || dev.state === 'reconnecting') {
+  if (connectStuck()) {
+    btn.textContent = '연결 중… 눌러서 그만두기'; btn.disabled = false;
+  } else if (dev.state === 'connecting' || dev.state === 'reconnecting') {
     btn.textContent = dev.state === 'connecting' ? '연결 중…' : '다시 연결 중…'; btn.disabled = true;
   } else {
     btn.disabled = false;
     btn.textContent = settings.demo ? '데모 기기 연결' : hasBt ? '기기 연결' : '데모로 둘러보기';
   }
+  $('#connectHelpBtn').hidden = settings.demo || !hasBt;
   $('#connectHint').textContent = settings.demo
     ? '데모 모드예요. 가짜 값으로 화면을 둘러봐요. 설정에서 끌 수 있어요.'
     : hasBt
@@ -1588,12 +1637,13 @@ function bindUI() {
 
   $('#connBtn').addEventListener('click', async () => {
     if (dev.state === 'connected') { if (await ask('기기 연결을 끊을까요?', '끊기')) disconnect(); }
-    else if (dev.state === 'idle') connect();
+    else onConnectPress();
   });
   $('#connectBtn2').addEventListener('click', () => {
     if (!settings.demo && !navigator.bluetooth) { settings.demo = true; saveSettings(); refreshUI(); }
-    connect();
+    onConnectPress();
   });
+  $('#connectHelpBtn').addEventListener('click', () => connectHelp(null));
   $('#tareBtn').addEventListener('click', tare);
   $('#peakBtn').addEventListener('click', () => { live.peak = 0; live.dirty = true; });
   $('#recBtn').addEventListener('click', () => (rec.active ? rec.stop() : rec.start()));
